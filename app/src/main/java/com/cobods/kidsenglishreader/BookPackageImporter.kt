@@ -29,7 +29,7 @@ object BookPackageImporter {
                         val entry = zip.nextEntry ?: break
                         entries++
                         require(entries <= MAX_ENTRIES) { "素材文件数量超出限制" }
-                        val name = entry.name.replace('\\\\', '/')
+                        val name = entry.name.replace('\\\\', '/').trimEnd('/')
                         require(name.isNotBlank() && !name.startsWith("/") && !name.split('/').any { it == ".." || it.isBlank() }) { "素材包包含不安全路径" }
                         if (!entry.isDirectory) {
                             val out = File(staging, name)
@@ -89,9 +89,16 @@ object BookPackageImporter {
                 }
                 PageData(pageId, p.optString("title"), image, segments)
             }
-            val destination = File(root, bookId)
-            if (destination.exists()) destination.deleteRecursively()
-            require(staging.renameTo(destination)) { "无法安装绘本素材" }
+            val version = bookJson.optInt("version", 1).coerceAtLeast(1)
+            val destination = File(root, "$bookId-v$version")
+            val backup = File(root, "$bookId-v$version-backup")
+            if (backup.exists()) backup.deleteRecursively()
+            if (destination.exists()) require(destination.renameTo(backup)) { "无法更新已有绘本" }
+            if (!staging.renameTo(destination)) {
+                if (backup.exists()) backup.renameTo(destination)
+                error("无法安装绘本素材")
+            }
+            backup.deleteRecursively()
             val installedPages = pages.map { page ->
                 val imagePath = (0 until pagesJson.length()).map { pagesJson.getJSONObject(it) }.first { it.getString("id") == page.id }.optString("image")
                 page.copy(imageFile = imagePath.takeIf { it.isNotBlank() }?.let { File(destination, it) })
