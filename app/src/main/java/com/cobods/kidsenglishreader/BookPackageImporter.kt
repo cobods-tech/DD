@@ -29,7 +29,7 @@ object BookPackageImporter {
                         val entry = zip.nextEntry ?: break
                         entries++
                         require(entries <= MAX_ENTRIES) { "素材文件数量超出限制" }
-                        val name = entry.name.replace('\\\\', '/').trimEnd('/')
+                        val name = entry.name.replace('\\', '/').trimEnd('/')
                         require(name.isNotBlank() && !name.startsWith("/") && !name.split('/').any { it == ".." || it.isBlank() }) { "素材包包含不安全路径" }
                         if (!entry.isDirectory) {
                             val out = File(staging, name)
