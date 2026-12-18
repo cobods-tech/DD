@@ -31,3 +31,10 @@ Open the repository in Android Studio with a current stable Android Gradle Plugi
 ```
 
 Azure credentials must be supplied locally or through CI secrets. Never commit API keys or speech service credentials.
+
+
+## Android package
+- App display name: 小兜宝学英语
+- Package ID: `com.cobods.kidsenglishreader` (kept stable for overwrite updates)
+- Version: 1.1.0 (versionCode 2)
+- CI artifact: `xiaoduobao-xueyingyu-apk`, containing `小兜宝学英语.apk`
