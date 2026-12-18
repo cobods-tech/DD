@@ -1,6 +1,10 @@
 package com.cobods.kidsenglishreader
 
-import android.content.Intent
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.os.Build
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
@@ -11,7 +15,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,8 +27,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import java.io.File
@@ -36,10 +44,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         setContent { ReaderApp(onSpeak = { speak(it) }) }
     }
     override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) speech?.language = Locale.US
+        if (status == TextToSpeech.SUCCESS) {
+            speech?.language = Locale.US
+            speech?.setSpeechRate(1.0f)
+        }
     }
     private fun speak(text: String) {
-        speech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reader-${System.nanoTime()}")
+        if (text.isNotBlank()) speech?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "reader-" + System.nanoTime())
     }
     override fun onDestroy() {
         speech?.stop()
@@ -54,127 +65,221 @@ private fun ReaderApp(onSpeak: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     var book by remember { mutableStateOf<BookData?>(null) }
     var pageIndex by remember { mutableIntStateOf(0) }
+    var selectedSegmentId by remember { mutableStateOf<String?>(null) }
     var selectedWord by remember { mutableStateOf<WordData?>(null) }
-    var status by remember { mutableStateOf("导入绘本 ZIP 素材包，开始阅读") }
+    var showTranslation by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("导入绘本 ZIP，开始阅读") }
     var importing by remember { mutableStateOf(false) }
+    var recording by remember { mutableStateOf(false) }
+    var recordingFile by remember { mutableStateOf<File?>(null) }
+    var lastRecording by remember { mutableStateOf<File?>(null) }
+    var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
+    var player by remember { mutableStateOf<MediaPlayer?>(null) }
+    var playingRecording by remember { mutableStateOf(false) }
+
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                importing = true
-                status = "正在校验并导入素材包…"
-                try {
-                    val imported = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                        BookPackageImporter.import(context, uri)
+        if (uri != null) scope.launch {
+            importing = true
+            try {
+                val imported = kotlinx.coroutines.withContext(Dispatchers.IO) { BookPackageImporter.import(context, uri) }
+                book = imported
+                pageIndex = context.getSharedPreferences("reader_progress", 0).getInt("page_" + imported.id, 0).coerceIn(0, imported.pages.lastIndex)
+                selectedSegmentId = null
+                status = "导入成功 · " + imported.pages.size + " 页"
+            } catch (e: Exception) {
+                status = "导入失败：" + (e.message ?: "素材包格式不正确")
+            } finally { importing = false }
+        }
+    }
+
+    fun stopPlayback() {
+        try { player?.stop() } catch (_: Exception) {}
+        try { player?.release() } catch (_: Exception) {}
+        player = null
+        playingRecording = false
+    }
+    fun cancelRecording() {
+        try { recorder?.stop() } catch (_: Exception) {}
+        try { recorder?.release() } catch (_: Exception) {}
+        recorder = null
+        recordingFile?.delete()
+        recordingFile = null
+        recording = false
+        status = "已取消录音"
+    }
+    fun finishRecording() {
+        val file = recordingFile
+        try {
+            recorder?.stop()
+            recorder?.release()
+            recorder = null
+            recording = false
+            if (file != null && file.exists() && file.length() > 1024) {
+                lastRecording = file
+                status = "录音已自动保存，可回放或重录"
+            } else {
+                file?.delete()
+                status = "录音时间太短，未保存"
+            }
+        } catch (_: Exception) {
+            file?.delete()
+            status = "录音未能完成，请重新录制"
+            recording = false
+            recorder = null
+        }
+    }
+    fun playRecording() {
+        val file = lastRecording ?: return
+        stopPlayback()
+        try {
+            player = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                setOnCompletionListener { stopPlayback() }
+                prepare()
+                start()
+            }
+            playingRecording = true
+        } catch (e: Exception) {
+            status = "录音无法播放：" + (e.message ?: "文件异常")
+            stopPlayback()
+        }
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val safeBook = book
+        val safePage = safeBook?.pages?.getOrNull(pageIndex)
+        if (granted && safeBook != null && safePage != null) {
+            val dir = File(context.filesDir, "recordings/" + safeBook.id + "/" + safePage.id).apply { mkdirs() }
+            val file = File(dir, (selectedSegmentId ?: "page") + "-" + System.currentTimeMillis() + ".m4a")
+            try {
+                val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(context) else @Suppress("DEPRECATION") MediaRecorder()
+                r.setAudioSource(MediaRecorder.AudioSource.MIC)
+                r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                r.setAudioEncodingBitRate(128000)
+                r.setAudioSamplingRate(44100)
+                r.setOutputFile(file.absolutePath)
+                r.prepare()
+                r.start()
+                recorder = r
+                recordingFile = file
+                lastRecording = null
+                recording = true
+                status = "正在录音…"
+            } catch (e: Exception) {
+                file.delete()
+                status = "无法开始录音：" + (e.message ?: "请检查麦克风权限")
+            }
+        } else status = "未获得麦克风权限，仍可继续阅读和播放"
+    }
+
+    val page = book?.pages?.getOrNull(pageIndex)
+    val selectedSegment = page?.segments?.firstOrNull { it.id == selectedSegmentId }
+    val targetText = selectedSegment?.text ?: page?.segments?.joinToString(" ") { it.text }.orEmpty()
+
+    MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF78D8C0), secondary = Color(0xFFFFC36B), background = Color(0xFF101316), surface = Color(0xFF20262A))) {
+        Surface(Modifier.fillMaxSize(), color = Color(0xFF101316)) {
+            Row(Modifier.fillMaxSize()) {
+                Column(
+                    Modifier.width(88.dp).fillMaxHeight().background(Color(0xE6151B20)).padding(horizontal = 8.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ReaderPill("▶", "播放", Color(0xFF2563A8), page != null) { if (targetText.isNotBlank()) onSpeak(targetText) }
+                    ReaderPill(if (recording) "×" else "●", if (recording) "取消" else "录音", Color(0xFF9B4545), page != null) {
+                        if (recording) cancelRecording() else permission.launch(Manifest.permission.RECORD_AUDIO)
                     }
-                    book = imported
-                    pageIndex = 0
-                    selectedWord = null
-                    status = "导入成功 · ${imported.pages.size} 页"
-                } catch (e: Exception) {
-                    status = "导入失败：${e.message ?: "素材包格式不正确"}"
-                } finally { importing = false }
+                    if (recording) ReaderPill("■", "完成", Color(0xFF238A68)) { finishRecording() }
+                    if (lastRecording != null && !recording) ReaderPill(if (playingRecording) "Ⅱ" else "♫", if (playingRecording) "停止" else "回放", Color(0xFF267E70)) {
+                        if (playingRecording) stopPlayback() else playRecording()
+                    }
+                    ReaderPill("★", "打分", Color(0xFF267C59), lastRecording != null && !recording) {
+                        status = "真实发音评分服务尚未配置；录音已保留，不能生成虚假分数"
+                    }
+                    ReaderPill("文", "翻译", Color(0xFF7550A4), selectedSegment != null) { showTranslation = !showTranslation }
+                    Spacer(Modifier.weight(1f))
+                    Text(if (book == null) "未载入" else (pageIndex + 1).toString() + "/" + book!!.pages.size, color = Color.White, fontSize = 12.sp)
+                }
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    val bitmap = remember(page?.imageFile) { page?.imageFile?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath) } }
+                    if (bitmap != null) Image(bitmap.asImageBitmap(), "绘本插画", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                    else Box(Modifier.fillMaxSize().background(Color(0xFF263B37)), contentAlignment = Alignment.Center) { Text("导入绘本 ZIP 后开始阅读", color = Color.White, fontSize = 22.sp) }
+
+                    Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(Color(0x990B1013)).padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(book?.title ?: "英语绘本阅读", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) }, enabled = !importing) { Text(if (importing) "导入中…" else "导入绘本", color = Color.White) }
+                    }
+
+                    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.43f).background(Color(0xB8000000)).padding(horizontal = 24.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        if (page == null) Text("等待导入绘本素材", color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        else {
+                            Text(page.title, color = Color(0xFFFFD38A), fontSize = 13.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterHorizontally))
+                            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                page.segments.forEach { segment ->
+                                    val selected = segment.id == selectedSegmentId
+                                    Text(segment.text, color = if (selected) Color(0xFFFFE18A) else Color.White, fontSize = if (selected) 21.sp else 18.sp, lineHeight = 27.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium, textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().background(if (selected) Color(0x553D6B61) else Color.Transparent, RoundedCornerShape(8.dp)).clickable { selectedSegmentId = if (selected) null else segment.id; showTranslation = false }.padding(horizontal = 8.dp, vertical = 4.dp))
+                                }
+                            }
+                            Text(if (selectedSegment == null) "未选中句子 · 播放整页" else "已选中句子 · 播放当前句", color = Color(0xFFD8E5E0), fontSize = 11.sp, modifier = Modifier.align(Alignment.CenterHorizontally))
+                        }
+                    }
+
+                    Row(Modifier.align(Alignment.BottomEnd).padding(10.dp).background(Color(0xAA101619), RoundedCornerShape(24.dp)), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { if (pageIndex > 0) { pageIndex--; selectedSegmentId = null; showTranslation = false; context.getSharedPreferences("reader_progress", 0).edit().putInt("page_" + (book?.id ?: ""), pageIndex).apply() } }, enabled = book != null && pageIndex > 0) { Text("‹ 上一页", color = Color.White) }
+                        Text((pageIndex + 1).toString() + " / " + (book?.pages?.size ?: 0), color = Color.White, fontSize = 12.sp)
+                        TextButton(onClick = { if (book != null && pageIndex < book!!.pages.lastIndex) { pageIndex++; selectedSegmentId = null; showTranslation = false; context.getSharedPreferences("reader_progress", 0).edit().putInt("page_" + (book?.id ?: ""), pageIndex).apply() } }, enabled = book != null && pageIndex < (book?.pages?.lastIndex ?: -1)) { Text("下一页 ›", color = Color.White) }
+                    }
+                    Text(status, color = Color.White, fontSize = 10.sp, modifier = Modifier.align(Alignment.TopStart).padding(start = 12.dp, top = 44.dp).background(Color(0x88000000), RoundedCornerShape(8.dp)).padding(6.dp))
+                }
             }
         }
     }
-    val currentBook = book
-    val page = currentBook?.pages?.getOrNull(pageIndex)
-    MaterialTheme(
-        colorScheme = lightColorScheme(
-            primary = Color(0xFF247B72), secondary = Color(0xFFFFA94D),
-            background = Color(0xFFFFF8ED), surface = Color(0xFFFFFDF8)
-        )
-    ) {
-        Surface(Modifier.fillMaxSize(), color = Color(0xFFFFF8ED)) {
-            Row(
-                Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Column(Modifier.weight(1.35f).fillMaxHeight()) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(currentBook?.title ?: "英语绘本阅读", fontSize = 21.sp, fontWeight = FontWeight.Bold, color = Color(0xFF26433F), modifier = Modifier.weight(1f))
-                        TextButton(onClick = { picker.launch(arrayOf("application/zip", "application/x-zip-compressed", "*/*")) }, enabled = !importing) {
-                            Text(if (importing) "导入中…" else "导入绘本")
-                        }
-                    }
-                    Box(
-                        Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)
-                            .background(Color(0xFFE7F1E8), RoundedCornerShape(22.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val bitmap = remember(page?.imageFile) {
-                            page?.imageFile?.let { android.graphics.BitmapFactory.decodeFile(it.absolutePath) }
-                        }
-                        if (bitmap != null) {
-                            Image(bitmap.asImageBitmap(), contentDescription = "绘本插画", modifier = Modifier.fillMaxSize().padding(8.dp), contentScale = ContentScale.Fit)
-                        } else {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("📖", fontSize = 56.sp)
-                                Text(if (currentBook == null) "等待导入绘本素材" else "本页暂无插画", color = Color(0xFF54736A), fontSize = 18.sp)
-                                Text("插画将由每本书的素材包提供", color = Color(0xFF789087), fontSize = 12.sp)
-                            }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text(status, color = Color(0xFF648078), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                        Text(if (currentBook != null) "${pageIndex + 1} / ${currentBook.pages.size}" else "— / —", color = Color(0xFF54736A), fontWeight = FontWeight.SemiBold)
-                    }
-                }
-                Column(Modifier.weight(1f).fillMaxHeight().padding(vertical = 8.dp), verticalArrangement = Arrangement.SpaceBetween) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("READ TOGETHER", color = Color(0xFFDF9142), fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-                        Text(page?.title ?: "Let's read!", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color(0xFF294A43))
-                        if (page == null) {
-                            Text("导入 ZIP 绘本后，这里会自动显示英文句子。点击单词可查看中文释义并单独朗读。", color = Color(0xFF64756F), fontSize = 16.sp, lineHeight = 25.sp)
-                        } else {
-                            page.segments.forEach { segment ->
-                                Column(Modifier.fillMaxWidth().background(Color.White, RoundedCornerShape(14.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    Text(segment.text, color = Color(0xFF263D38), fontSize = 17.sp, lineHeight = 25.sp, fontWeight = FontWeight.Medium, modifier = Modifier.clickable { onSpeak(segment.text) })
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(onClick = { onSpeak(segment.text) }, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) { Text("▶ 朗读句子", fontSize = 12.sp) }
-                                        Text(segment.translation, color = Color(0xFF81908A), fontSize = 12.sp)
-                                    }
-                                    FlowWords(segment.words, onWord = { selectedWord = it; onSpeak(it.text) })
-                                }
-                            }
-                        }
-                        selectedWord?.let { word ->
-                            Surface(color = Color(0xFFFFF0D8), shape = RoundedCornerShape(12.dp)) {
-                                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(word.text, fontWeight = FontWeight.Bold, color = Color(0xFF6E4A1D))
-                                        Text(word.translation.ifBlank { "暂无词义" }, color = Color(0xFF8B6A3B), fontSize = 13.sp)
-                                    }
-                                    TextButton(onClick = { onSpeak(word.text) }) { Text("▶ 单词") }
-                                    TextButton(onClick = { selectedWord = null }) { Text("关闭") }
-                                }
-                            }
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedButton(onClick = { pageIndex = (pageIndex - 1).coerceAtLeast(0); selectedWord = null }, enabled = currentBook != null && pageIndex > 0, modifier = Modifier.weight(1f)) { Text("上一页") }
-                        Button(onClick = { page?.segments?.joinToString(" ") { it.text }?.takeIf { it.isNotBlank() }?.let(onSpeak) }, enabled = page != null, modifier = Modifier.weight(1.2f)) { Text("▶ 朗读本页") }
-                        Button(onClick = { pageIndex = (pageIndex + 1).coerceAtMost((currentBook?.pages?.size ?: 1) - 1); selectedWord = null }, enabled = currentBook != null && pageIndex < currentBook.pages.lastIndex, modifier = Modifier.weight(1f)) { Text("下一页") }
-                    }
-                }
-            }
+
+    if (showTranslation && selectedSegment != null) {
+        AlertDialog(onDismissRequest = { showTranslation = false }, title = { Text("整句翻译") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(selectedSegment.text, fontWeight = FontWeight.SemiBold)
+                Text(selectedSegment.translation.ifBlank { "暂无中文翻译" }, color = Color(0xFF247B72))
+                Text("点击单词查看释义并单独播放", fontSize = 12.sp, color = Color.Gray)
+                FlowRowWords(selectedSegment.words) { selectedWord = it; showTranslation = false }
+            } },
+            confirmButton = { TextButton(onClick = { showTranslation = false }) { Text("关闭") } })
+    }
+    selectedWord?.let { word ->
+        AlertDialog(onDismissRequest = { selectedWord = null }, title = { Text(word.text, fontWeight = FontWeight.Bold) },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(word.translation.ifBlank { "暂无词义" }, color = Color(0xFF247B72), fontSize = 18.sp)
+                Text("美式英语 · 单词练习", color = Color.Gray, fontSize = 12.sp)
+            } },
+            confirmButton = { TextButton(onClick = { onSpeak(word.text) }) { Text("▶ 播放") } },
+            dismissButton = { TextButton(onClick = { selectedWord = null }) { Text("关闭") } })
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            try { recorder?.stop() } catch (_: Exception) {}
+            try { recorder?.release() } catch (_: Exception) {}
+            try { player?.stop() } catch (_: Exception) {}
+            try { player?.release() } catch (_: Exception) {}
         }
+    }
+}
+
+@Composable
+private fun ReaderPill(label: String, title: String, color: Color, enabled: Boolean = true, onClick: () -> Unit) {
+    Column(Modifier.width(70.dp).background(if (enabled) color else Color(0xFF41474A), RoundedCornerShape(18.dp)).clickable(enabled = enabled, onClick = onClick).padding(vertical = 10.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(label, color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        Text(title, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
     }
 }
 
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-private fun FlowWords(words: List<WordData>, onWord: (WordData) -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
-        verticalArrangement = Arrangement.spacedBy(0.dp)
-    ) {
+private fun FlowRowWords(words: List<WordData>, onWord: (WordData) -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         words.forEach { word ->
-            Text(
-                word.text + " ",
-                color = Color(0xFF287B70),
-                fontSize = 15.sp,
-                modifier = Modifier.clickable { onWord(word) }.padding(vertical = 2.dp)
-            )
+            Text(word.text, color = Color(0xFF247B72), fontSize = 15.sp, modifier = Modifier.background(Color(0xFFEAF4F0), RoundedCornerShape(6.dp)).clickable { onWord(word) }.padding(horizontal = 5.dp, vertical = 3.dp))
         }
     }
 }
