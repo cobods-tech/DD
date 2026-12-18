@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "book": {
+    "id": "the-chinese-zodiac",
+    "title": "The Chinese Zodiac",
+    "language": "en-US",
+    "translationLanguage": "zh-CN",
+    "cover": "cover.webp",
+    "version": 1
+  },
+  "pages": [
+    {
+      "id": "page-001",
+      "order": 1,
+      "image": "pages/page-001.webp",
+      "segments": [
+        {
+          "id": "p001-s001",
+          "type": "sentence",
+          "text": "Long ago, the Jade Emperor wanted to choose twelve animals.",
+          "translation": "很久以前，玉皇大帝想选出十二种动物。",
+          "words": [
+            {"id": "p001-w001", "text": "Long", "translation": "很久以前"},
+            {"id": "p001-w002", "text": "ago", "translation": "以前"},
+            {"id": "p001-w003", "text": "the", "translation": "这位"},
+            {"id": "p001-w004", "text": "Jade", "translation": "玉"},
+            {"id": "p001-w005", "text": "Emperor", "translation": "皇帝"},
+            {"id": "p001-w006", "text": "wanted", "translation": "想要"},
+            {"id": "p001-w007", "text": "to", "translation": "去"},
+            {"id": "p001-w008", "text": "choose", "translation": "选择"},
+            {"id": "p001-w009", "text": "twelve", "translation": "十二"},
+            {"id": "p001-w010", "text": "animals", "translation": "动物"}
+          ]
+        }
+      ]
+    }
+  ]
+}
