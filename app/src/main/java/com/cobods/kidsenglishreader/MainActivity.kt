@@ -161,6 +161,7 @@ private fun ReaderApp(onSpeak: (String) -> Unit) {
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun FlowWords(words: List<WordData>, onWord: (WordData) -> Unit) {
     androidx.compose.foundation.layout.FlowRow(
