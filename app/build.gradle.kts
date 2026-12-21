@@ -1,7 +1,17 @@
+import java.util.Properties
+import java.io.File
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// 本地配置（local.properties 已被 .gitignore 忽略，不提交密钥）。
+// 设备上也可在应用内“语音设置”里随时修改并保存。
+val localProperties = Properties().apply {
+    val localFile = File(rootDir, "local.properties")
+    if (localFile.exists()) localFile.inputStream().use { load(it) }
 }
 
 android {
@@ -14,6 +24,12 @@ android {
         targetSdk = 35
         versionCode = 3
         versionName = "1.2.0"
+
+        buildConfigField("String", "DEFAULT_AZURE_KEY", "\"${localProperties.getProperty("AZURE_SPEECH_KEY", "")}\"")
+        buildConfigField("String", "DEFAULT_AZURE_REGION", "\"${localProperties.getProperty("AZURE_SPEECH_REGION", "")}\"")
+        buildConfigField("String", "DEFAULT_AZURE_ENDPOINT", "\"${localProperties.getProperty("AZURE_SPEECH_ENDPOINT", "")}\"")
+        buildConfigField("String", "DEFAULT_VOICE_NAME", "\"${localProperties.getProperty("AZURE_VOICE_NAME", "en-US-JennyNeural")}\"")
+        buildConfigField("String", "DEFAULT_SPEECH_RATE", "\"${localProperties.getProperty("AZURE_SPEECH_RATE", "1.0")}\"")
     }
 
     signingConfigs {
@@ -31,7 +47,10 @@ android {
         }
     }
 
-    buildFeatures { compose = true }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

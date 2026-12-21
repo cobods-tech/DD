@@ -32,6 +32,24 @@ Open the repository in Android Studio with a current stable Android Gradle Plugi
 
 Azure credentials must be supplied locally or through CI secrets. Never commit API keys or speech service credentials.
 
+## Azure 语音配置
+
+朗读（TTS）和发音评估（Pronunciation Assessment）都走 Azure Speech，配置保存在本机设备上，不写入 APK、不提交 Git。两种填写方式：
+
+- **应用内填写（随时可改）**：阅读页左侧「⚙ 设置」里填写密钥、区域、终结点、音色 ID、语速，保存后本机生效。
+- **构建默认值**：在被 `.gitignore` 忽略的 `local.properties` 里写默认值，首次启动作为初始配置：
+
+```properties
+AZURE_SPEECH_KEY=你的密钥
+AZURE_SPEECH_REGION=southeastasia
+AZURE_SPEECH_ENDPOINT=https://你的终结点.cognitiveservices.azure.com/
+AZURE_VOICE_NAME=en-US-JennyNeural
+AZURE_SPEECH_RATE=1.0
+```
+
+- 未配置或云端失败时，朗读回退到本机系统 TTS；评测不可用时不生成虚假分数。
+- 生产环境应通过后端签发临时令牌，不在客户端持有永久密钥。
+
 
 ## Android package
 - App display name: 小兜宝学英语
