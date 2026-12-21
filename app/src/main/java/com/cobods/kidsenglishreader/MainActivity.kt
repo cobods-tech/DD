@@ -76,6 +76,20 @@ private fun ReaderApp(onSpeak: (String) -> Unit) {
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var player by remember { mutableStateOf<MediaPlayer?>(null) }
     var playingRecording by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf<SpeechSettings?>(null) }
+    var provider by remember { mutableStateOf<AzureSpeechProvider?>(null) }
+    var assessmentResult by remember { mutableStateOf<PronunciationResult?>(null) }
+    var showSettings by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val s = SpeechSettingsStore.get(context)
+        settings = s
+        provider = AzureSpeechProvider(s)
+    }
+
+    val page = book?.pages?.getOrNull(pageIndex)
+    val selectedSegment = page?.segments?.firstOrNull { it.id == selectedSegmentId }
+    val targetText = selectedSegment?.text ?: page?.segments?.joinToString(" ") { it.text }.orEmpty()
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -145,6 +159,53 @@ private fun ReaderApp(onSpeak: (String) -> Unit) {
         }
     }
 
+    fun playBytes(bytes: ByteArray) {
+        stopPlayback()
+        try {
+            val tmp = File(context.cacheDir, "ref-${System.nanoTime()}.wav")
+            tmp.writeBytes(bytes)
+            player = MediaPlayer().apply {
+                setDataSource(tmp.absolutePath)
+                setOnCompletionListener { stopPlayback() }
+                prepare()
+                start()
+            }
+        } catch (e: Exception) {
+            status = "音频无法播放：" + (e.message ?: "文件异常")
+            stopPlayback()
+        }
+    }
+
+    fun handleSpeak(text: String) {
+        val p = provider
+        if (p == null || !p.settings.isConfigured) {
+            onSpeak(text)
+            return
+        }
+        scope.launch {
+            p.synthesize(text, SpeechVoice()).onSuccess { playBytes(it) }
+                .onFailure { e ->
+                    status = "云端朗读不可用，改用本机朗读：" + (e.message ?: "")
+                    onSpeak(text)
+                }
+        }
+    }
+
+    fun runAssessment() {
+        val file = lastRecording ?: run { status = "先录一段再打分"; return }
+        val p = provider ?: run { status = "评测服务尚未配置"; return }
+        scope.launch {
+            status = "正在评测…"
+            p.assess(file.readBytes(), targetText).onSuccess {
+                assessmentResult = it
+                status = "评测完成"
+            }.onFailure {
+                assessmentResult = null
+                status = "评测失败：" + (it.message ?: "服务不可用")
+            }
+        }
+    }
+
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         val safeBook = book
         val safePage = safeBook?.pages?.getOrNull(pageIndex)
@@ -173,10 +234,6 @@ private fun ReaderApp(onSpeak: (String) -> Unit) {
         } else status = "未获得麦克风权限，仍可继续阅读和播放"
     }
 
-    val page = book?.pages?.getOrNull(pageIndex)
-    val selectedSegment = page?.segments?.firstOrNull { it.id == selectedSegmentId }
-    val targetText = selectedSegment?.text ?: page?.segments?.joinToString(" ") { it.text }.orEmpty()
-
     MaterialTheme(colorScheme = darkColorScheme(primary = Color(0xFF78D8C0), secondary = Color(0xFFFFC36B), background = Color(0xFF101316), surface = Color(0xFF20262A))) {
         Surface(Modifier.fillMaxSize(), color = Color(0xFF101316)) {
             Row(Modifier.fillMaxSize()) {
@@ -184,7 +241,7 @@ private fun ReaderApp(onSpeak: (String) -> Unit) {
                     Modifier.width(88.dp).fillMaxHeight().background(Color(0xE6151B20)).padding(horizontal = 8.dp, vertical = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp), horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    ReaderPill("▶", "播放", Color(0xFF2563A8), page != null) { if (targetText.isNotBlank()) onSpeak(targetText) }
+                    ReaderPill("▶", "播放", Color(0xFF2563A8), page != null) { if (targetText.isNotBlank()) handleSpeak(targetText) }
                     ReaderPill(if (recording) "×" else "●", if (recording) "取消" else "录音", Color(0xFF9B4545), page != null) {
                         if (recording) cancelRecording() else permission.launch(Manifest.permission.RECORD_AUDIO)
                     }
@@ -193,8 +250,9 @@ private fun ReaderApp(onSpeak: (String) -> Unit) {
                         if (playingRecording) stopPlayback() else playRecording()
                     }
                     ReaderPill("★", "打分", Color(0xFF267C59), lastRecording != null && !recording) {
-                        status = "真实发音评分服务尚未配置；录音已保留，不能生成虚假分数"
+                        runAssessment()
                     }
+                    ReaderPill("⚙", "设置", Color(0xFF5A6470), true) { showSettings = true }
                     ReaderPill("文", "翻译", Color(0xFF7550A4), selectedSegment != null) { showTranslation = !showTranslation }
                     Spacer(Modifier.weight(1f))
                     Text(if (book == null) "未载入" else (pageIndex + 1).toString() + "/" + book!!.pages.size, color = Color.White, fontSize = 12.sp)
@@ -251,8 +309,63 @@ private fun ReaderApp(onSpeak: (String) -> Unit) {
                 Text(word.translation.ifBlank { "暂无词义" }, color = Color(0xFF247B72), fontSize = 18.sp)
                 Text("美式英语 · 单词练习", color = Color.Gray, fontSize = 12.sp)
             } },
-            confirmButton = { TextButton(onClick = { onSpeak(word.text) }) { Text("▶ 播放") } },
+            confirmButton = { TextButton(onClick = { handleSpeak(word.text) }) { Text("▶ 播放") } },
             dismissButton = { TextButton(onClick = { selectedWord = null }) { Text("关闭") } })
+    }
+
+    assessmentResult?.let { result ->
+        AlertDialog(onDismissRequest = { assessmentResult = null }, title = { Text("发音评测") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val overall = result.overallScore
+                Text(
+                    if (overall == null) "总分：暂无" else "总分：%.1f / 100".format(overall),
+                    fontWeight = FontWeight.Bold, fontSize = 18.sp
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    result.words.forEach { w ->
+                        val bad = w.errorType != null && w.errorType != "None"
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(w.word, fontWeight = FontWeight.Medium, color = if (bad) Color(0xFFB44545) else Color.White)
+                            Spacer(Modifier.width(8.dp))
+                            Text(w.accuracyScore?.let { "%.1f".format(it) } ?: "—", color = Color.Gray, fontSize = 12.sp)
+                            if (bad) Text(" · " + w.errorType, color = Color(0xFFB44545), fontSize = 11.sp)
+                        }
+                    }
+                }
+                Text("红色标出的词需要再练一练。", fontSize = 12.sp, color = Color.Gray)
+            } },
+            confirmButton = { TextButton(onClick = { assessmentResult = null }) { Text("关闭") } })
+    }
+
+    if (showSettings) {
+        val s = settings ?: SpeechSettings()
+        var key by remember { mutableStateOf(s.key) }
+        var region by remember { mutableStateOf(s.region) }
+        var endpoint by remember { mutableStateOf(s.endpoint) }
+        var voice by remember { mutableStateOf(s.voiceName) }
+        var rate by remember { mutableStateOf(s.rate.toString()) }
+        AlertDialog(onDismissRequest = { showSettings = false }, title = { Text("语音设置") },
+            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = key, onValueChange = { key = it }, label = { Text("Azure 密钥") }, singleLine = true)
+                OutlinedTextField(value = region, onValueChange = { region = it }, label = { Text("区域（如 southeastasia）") }, singleLine = true)
+                OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("终结点（可选）") }, singleLine = true)
+                OutlinedTextField(value = voice, onValueChange = { voice = it }, label = { Text("音色 ID") }, singleLine = true)
+                OutlinedTextField(value = rate, onValueChange = { rate = it }, label = { Text("语速（1.0）") }, singleLine = true)
+                Text("保存后本机生效；密钥只存在本机，不提交仓库。", fontSize = 11.sp, color = Color.Gray)
+            } },
+            confirmButton = { TextButton(onClick = {
+                scope.launch {
+                    val updated = SpeechSettings(
+                        key = key, region = region, endpoint = endpoint, voiceName = voice,
+                        rate = rate.toFloatOrNull() ?: 1.0f
+                    )
+                    SpeechSettingsStore.save(context, updated)
+                    settings = updated
+                    provider = AzureSpeechProvider(updated)
+                    showSettings = false
+                }
+            }) { Text("保存") } },
+            dismissButton = { TextButton(onClick = { showSettings = false }) { Text("取消") } })
     }
 
     DisposableEffect(Unit) {
